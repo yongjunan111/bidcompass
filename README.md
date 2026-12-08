@@ -6,7 +6,7 @@
 
 ## Stack
 
-- **Backend**: Django 6.0 + PostgreSQL 15
+- **Backend**: Django 5.0 + PostgreSQL 15
 - **Frontend**: React 18 + TypeScript + Vite (SPA)
 - **AI**: OpenAI GPT-4o-mini (전략 리포트)
 - **Deploy**: Docker Compose (db + web + scheduler)
@@ -62,7 +62,7 @@ docker logs bidcompass_scheduler --tail 50  # 수집 로그 확인
 ## Test
 
 ```bash
-python manage.py test g2b    # 184 tests, 35 classes
+python manage.py test g2b    # 210 tests, 38 classes
 ```
 
 ## Data Pipeline
@@ -148,7 +148,7 @@ bidcompass/
 │   │                    # g2b_construction_sync.py
 │   ├── management/commands/  # 27 management commands
 │   ├── ui_api.py        # 7 JSON API endpoints (React SPA용)
-│   └── tests.py         # 35 test classes, 184+ tests
+│   └── tests.py         # 38 test classes, 210 tests
 ├── frontend/            # React 18 + TypeScript + Vite SPA
 │   └── src/bidcompass-ui/  # Pages, components, types
 ├── templates/g2b/       # Legacy Django templates (/legacy/ prefix)
@@ -190,7 +190,7 @@ bidcompass/
 | BidContract (계약) | 886,322 |
 | BidResult (투찰결과) | ~32,300,000 |
 
-## Backtest Results (1,207건)
+## Backtest Results (477건)
 
 - 1순위 대비 평균 **+9.12점** 개선
 - **100%** 5점 이내 정확도
