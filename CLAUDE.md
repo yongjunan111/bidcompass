@@ -20,7 +20,7 @@ Rule-based bidding analysis engine for Korea's G2B public procurement system.
 ## Tech Stack
 
 - Python 3.10
-- Django 6.0 (backend)
+- Django 5.0 (backend)
 - PostgreSQL 15 (database)
 - React 18 + TypeScript + Vite (frontend)
 - Docker Compose (deployment)
@@ -43,7 +43,7 @@ bidcompass/
 ├── g2b/                 # Main app (models, views, services, commands)
 │   ├── services/        # bid_engine.py, optimal_bid.py, g2b_construction_client.py, g2b_construction_sync.py
 │   ├── management/commands/  # 27 management commands
-│   └── tests.py         # 35 test classes, 184+ tests
+│   └── tests.py         # 38 test classes, 210 tests
 ├── frontend/            # React 18 + TypeScript + Vite SPA
 │   └── src/bidcompass-ui/  # Pages, components, types
 ├── templates/g2b/       # Legacy Django templates (/legacy/ prefix)
