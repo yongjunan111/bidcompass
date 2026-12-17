@@ -50,7 +50,7 @@ bidcompass/
 ├── static/              # Built frontend assets + CSS
 ├── scripts/             # run_all_pipelines.sh, pdf_to_markdown.py
 ├── data/collected/      # API raw JSON, charts, analysis outputs (gitignored)
-├── docs/                # Input xlsx files, API specs (local only, gitignored)
+├── docs/                # API specs, 나의방 xlsx (tracked). 인포21C xlsx는 local only, 커밋 금지
 ├── Dockerfile           # Multi-stage build (Node + Python)
 └── docker-compose.yml   # db + web + scheduler (3 containers)
 ```

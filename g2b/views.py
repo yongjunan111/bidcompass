@@ -287,7 +287,7 @@ def benchmark(request):
     if not json_path.exists():
         context['error_message'] = (
             '벤치마크 데이터가 없습니다. '
-            '먼저 python manage.py benchmark_info21c 를 실행하세요.'
+            '먼저 인포21C 엑셀을 docs/에 두고 python manage.py benchmark_info21c 를 실행하세요.'
         )
         return render(request, 'g2b/benchmark.html', context)
 

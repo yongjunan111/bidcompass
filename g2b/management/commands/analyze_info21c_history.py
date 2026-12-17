@@ -5,6 +5,8 @@ BidCompass 엔진 우위 정량 입증 + TABLE별 튜닝 방향 도출.
 
 산출물: JSON 1개 + 차트 7개 (matplotlib)
 
+입력: docs/인포투찰성향_*.xlsx (저장소 미포함, 로컬에 직접 배치)
+
 사용:
     python manage.py analyze_info21c_history                # 전체
     python manage.py analyze_info21c_history --task 0       # 품질만

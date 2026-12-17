@@ -113,7 +113,7 @@ python manage.py test g2b    # 210 tests, 38 classes
 | `analyze_competitor_behavior` | 경쟁자 행동 분석 |
 | `analyze_cross_table` | 크로스테이블 종합 EDA + 세그먼트 정책 |
 | `analyze_prelim_selection` | 복수예비가격 선택 패턴 분석 |
-| `analyze_info21c_history` | 인포21C 5년 이력 분석 |
+| `analyze_info21c_history` | 인포21C 5년 이력 분석 (입력 엑셀은 저장소에 없음, `docs/인포투찰성향_*.xlsx`를 로컬에 직접 배치) |
 | `explore_bid_clustering` | 투찰 패턴 클러스터링 탐색 |
 
 ### 시뮬레이션
@@ -129,7 +129,7 @@ python manage.py test g2b    # 210 tests, 38 classes
 
 | 커맨드 | 설명 |
 |--------|------|
-| `benchmark_info21c` | 인포21C 15건 벤치마크 비교 |
+| `benchmark_info21c` | 인포21C 15건 벤치마크 비교 (입력 엑셀은 저장소에 없음, `--input <경로>`로 로컬 파일 지정) |
 
 ### AI
 
@@ -155,7 +155,7 @@ bidcompass/
 ├── static/              # Built frontend assets + CSS
 ├── scripts/             # run_all_pipelines.sh, pdf_to_markdown.py
 ├── data/collected/      # API raw JSON, charts, analysis outputs (gitignored)
-├── docs/                # API specs, architecture diagrams (gitignored)
+├── docs/                # API specs, architecture diagrams (인포21C 엑셀은 사업자번호 포함으로 저장소 제외, 로컬 보관)
 ├── Dockerfile           # Multi-stage build (Node + Python)
 └── docker-compose.yml   # db + web + scheduler (3 containers)
 ```

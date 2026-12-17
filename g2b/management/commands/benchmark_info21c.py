@@ -303,7 +303,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument(
             "--input", type=str, default=None,
-            help="xlsx 파일 경로 (기본: docs/인포나의투찰성향목록.xlsx)",
+            help="xlsx 파일 경로 (기본: docs/인포나의투찰성향목록.xlsx — 저장소 미포함, 로컬 파일 필요)",
         )
         parser.add_argument(
             "--skip-api", action="store_true",

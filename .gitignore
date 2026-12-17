@@ -10,6 +10,8 @@ wheels/
 .venv
 
 # Docs (원본 PDF/엑셀/변환 파일)
+docs/인포나의투찰성향목록.xlsx
+docs/인포투찰성향_*
 
 # Claude Code
 .claude/
