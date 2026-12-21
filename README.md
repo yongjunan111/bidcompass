@@ -22,8 +22,8 @@
 ## Setup
 
 ```bash
-git clone https://github.com/yongjunan111/bidcompass-demo.git
-cd bidcompass-demo
+git clone https://github.com/yongjunan111/bidcompass.git
+cd bidcompass
 
 # Backend
 python -m venv .venv
@@ -140,7 +140,7 @@ python manage.py test g2b    # 210 tests, 38 classes
 ## Project Structure
 
 ```
-bidcompass-demo/
+bidcompass/
 ├── config/              # Django settings, urls, wsgi
 ├── g2b/                 # Main app (models, views, services, commands)
 │   ├── services/        # bid_engine.py, optimal_bid.py, prebid_recommend.py,
