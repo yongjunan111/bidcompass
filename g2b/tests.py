@@ -1727,6 +1727,38 @@ class TestUnifiedUiConstructionFilters(TestCase):
         blocked = self.client.get("/api/ui/notices/recommendation/", {"bid_ntce_no": "SERVICE-003"})
         self.assertEqual(blocked.status_code, 404)
 
+    def test_official_license_rejection_blocks_every_direct_tool(self):
+        notice_no = 'REJECTED-004'
+        self._create_notice(
+            bid_ntce_no=notice_no,
+            title='전용 면허 API 비대상 공고',
+            procurement_type='공사',
+            win_method='적격심사제',
+            presume_price=500_000_000,
+            license_limit_list='실내건축공사업/4990',
+        )
+        BidAnnouncement.objects.filter(
+            bid_ntce_no=notice_no,
+        ).update(service_scope_confirmed=False)
+
+        recommendation = self.client.get(
+            '/api/ui/notices/recommendation/',
+            {'bid_ntce_no': notice_no},
+        )
+        ai_report = self.client.get(
+            '/api/ui/report/latest/',
+            {'bid_ntce_no': notice_no},
+        )
+        calculator = self.client.post(
+            '/api/ui/calculator/',
+            data=json.dumps({'noticeNo': notice_no}),
+            content_type='application/json',
+        )
+
+        self.assertEqual(recommendation.status_code, 404)
+        self.assertEqual(ai_report.status_code, 404)
+        self.assertEqual(calculator.status_code, 400)
+
 
 # ──────────────────────────────────────────────
 # fetch 커맨드 재작성 관련 테스트
@@ -1986,13 +2018,14 @@ class TestPipeline3PartialSuccessRetry(SimpleTestCase):
         self._build_targets_set(None, [])
 
 
-class TestPipeline2bMissingNoticeBackfill(SimpleTestCase):
+class TestPipeline2bMissingNoticeBackfill(TestCase):
     """BC-자가복구: BidAnnouncement에 없는 공고를 보조 조회로 복구한다."""
 
     def test_backfill_adds_to_existing_keys(self):
         """보조 조회 성공 시 existing_keys에 추가되어 계약이 적재된다."""
-        from unittest.mock import MagicMock, patch, call
+        from unittest.mock import patch
         from io import StringIO
+        from tempfile import TemporaryDirectory
         from django.core.management import call_command
 
         notice_item = {
@@ -2001,11 +2034,20 @@ class TestPipeline2bMissingNoticeBackfill(SimpleTestCase):
             "bidNtceNm": "보조조회 복구 공사",
             "presmptPrce": "500000000",
             "sucsfbidMthdNm": "적격심사",
+            "mainCnsttyNm": "건축공사업(0002)",
             "ntceInsttNm": "테스트기관",
             "ntceInsttCd": "001",
         }
+        BidAnnouncement.objects.create(
+            bid_ntce_no='20260199001',
+            bid_ntce_ord='00',
+            presume_price=None,
+        )
 
-        with patch(
+        with TemporaryDirectory() as temp_dir, patch(
+            'g2b.management.commands.fetch_contracts.RAW_CONTRACTS_DIR',
+            Path(temp_dir),
+        ), patch(
             'g2b.management.commands.fetch_contracts.fetch_construction_contracts',
             return_value=[
                 {
@@ -2019,29 +2061,36 @@ class TestPipeline2bMissingNoticeBackfill(SimpleTestCase):
             'g2b.management.commands.fetch_contracts.fetch_construction_notices_by_no',
             return_value=[notice_item],
         ) as mock_backfill, patch(
-            'g2b.management.commands.fetch_contracts.BidAnnouncement'
-        ) as MockAnn, patch(
-            'g2b.management.commands.fetch_contracts.bulk_upsert',
-            return_value=(1, 0),
-        ), patch(
-            'g2b.management.commands.fetch_contracts.BidContract'
+            'g2b.management.commands.fetch_contracts.time.sleep',
         ):
-            # BidAnnouncement.objects.filter(...).values_list(...) → 빈 set (공고 미수집)
-            MockAnn.objects.filter.return_value.values_list.return_value = []
-
             out = StringIO()
             call_command('fetch_contracts', '--days=1', '--dry-run', stdout=out)
 
         # 보조 조회 함수가 호출되었는지 확인
-        mock_backfill.assert_called_once_with("20260199001", "00")
+        mock_backfill.assert_called_once()
+        self.assertEqual(
+            mock_backfill.call_args.args,
+            ("20260199001", "00"),
+        )
 
-    def test_backfill_failure_is_skipped(self):
-        """보조 조회가 예외를 던지면 해당 공고를 스킵하고 계속 진행한다."""
-        from unittest.mock import MagicMock, patch
+    def test_backfill_failure_marks_command_failed(self):
+        """보조 조회 실패를 전체 수집 성공으로 숨기지 않는다."""
+        from unittest.mock import patch
         from io import StringIO
+        from tempfile import TemporaryDirectory
         from django.core.management import call_command
+        from django.core.management.base import CommandError
 
-        with patch(
+        BidAnnouncement.objects.create(
+            bid_ntce_no='20260199002',
+            bid_ntce_ord='00',
+            presume_price=None,
+        )
+
+        with TemporaryDirectory() as temp_dir, patch(
+            'g2b.management.commands.fetch_contracts.RAW_CONTRACTS_DIR',
+            Path(temp_dir),
+        ), patch(
             'g2b.management.commands.fetch_contracts.fetch_construction_contracts',
             return_value=[
                 {
@@ -2055,20 +2104,14 @@ class TestPipeline2bMissingNoticeBackfill(SimpleTestCase):
             'g2b.management.commands.fetch_contracts.fetch_construction_notices_by_no',
             side_effect=Exception("API timeout"),
         ), patch(
-            'g2b.management.commands.fetch_contracts.BidAnnouncement'
-        ) as MockAnn, patch(
-            'g2b.management.commands.fetch_contracts.bulk_upsert',
-            return_value=(0, 0),
-        ), patch(
-            'g2b.management.commands.fetch_contracts.BidContract'
+            'g2b.management.commands.fetch_contracts.time.sleep',
         ):
-            MockAnn.objects.filter.return_value.values_list.return_value = []
-
             out = StringIO()
-            # 예외가 바깥으로 전파되지 않고 정상 완료되어야 함
-            call_command('fetch_contracts', '--days=1', '--dry-run', stdout=out)
+            with self.assertRaises(CommandError) as caught:
+                call_command('fetch_contracts', '--days=1', '--dry-run', stdout=out)
 
         self.assertIn('보조 조회 실패', out.getvalue())
+        self.assertEqual(str(caught.exception), '보조 조회 에러: 1건')
 
 
 class TestContractMapping(SimpleTestCase):
@@ -2225,6 +2268,14 @@ class TestExactInputsReady(TestCase):
             sequence_no=0,
             base_amount=490_000_000,
         )
+        BidAnnouncement.objects.filter(
+            bid_ntce_no__in=[
+                'TEST-FULL-001',
+                'TEST-NOA-001',
+                'TEST-NOB-001',
+                'TEST-ZEROA-001',
+            ],
+        ).update(service_scope_confirmed=True)
 
     # T1: A 미확정 시 canRecommend=False
     def test_recommendation_a_missing(self):
@@ -2347,6 +2398,7 @@ class TestRetryPendingInputs(TestCase):
             bid_ntce_ord='00',
             bid_ntce_nm='테스트 pending 공고',
             presume_price=500_000_000,
+            service_scope_confirmed=True,
             a_value_status='pending',
             base_amount_status='pending',
         )
@@ -2367,6 +2419,7 @@ class TestRetryPendingInputs(TestCase):
             bid_ntce_ord='00',
             bid_ntce_nm='테스트 개찰경과 공고',
             presume_price=500_000_000,
+            service_scope_confirmed=True,
             a_value_status='pending',
             base_amount_status='pending',
         )
@@ -2382,10 +2435,20 @@ class TestRetryPendingInputs(TestCase):
 
     def test_expired_becomes_error(self):
         """개찰일 경과 + pending → error 전이."""
+        from unittest.mock import patch
         from django.core.management import call_command
         from io import StringIO
         out = StringIO()
-        call_command('retry_pending_inputs', '--limit=100', stdout=out)
+        with patch(
+            'g2b.management.commands.retry_pending_inputs.fetch_construction_a_value',
+            return_value=None,
+        ), patch(
+            'g2b.management.commands.retry_pending_inputs.fetch_construction_base_amount',
+            return_value=None,
+        ), patch(
+            'g2b.management.commands.retry_pending_inputs.time.sleep',
+        ):
+            call_command('retry_pending_inputs', '--limit=100', stdout=out)
         self.ann_expired.refresh_from_db()
         self.assertEqual(self.ann_expired.a_value_status, 'error')
         self.assertEqual(self.ann_expired.base_amount_status, 'error')
@@ -2401,6 +2464,189 @@ class TestRetryPendingInputs(TestCase):
         self.assertIn('재확인 대상:', output)
         # TEST-PEND-001(미래 개찰일)은 대상에 포함되어야 함
         self.assertRegex(output, r'재확인 대상: [1-9]')
+
+    def test_network_error_keeps_pending_without_advancing_checked_at(self):
+        """통신 실패를 '오늘 정상 확인함'으로 기록하지 않는다."""
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from io import StringIO
+
+        previous_checked_at = timezone.now() - timedelta(days=2)
+        BidAnnouncement.objects.filter(pk=self.ann_pending.pk).update(
+            a_value_status='confirmed',
+            base_amount_status='pending',
+            base_amount_checked_at=previous_checked_at,
+        )
+
+        with patch(
+            'g2b.management.commands.retry_pending_inputs.fetch_construction_base_amount',
+            side_effect=RuntimeError('임시 네트워크 오류'),
+        ), patch(
+            'g2b.management.commands.retry_pending_inputs.time.sleep',
+        ):
+            call_command('retry_pending_inputs', '--limit=100', stdout=StringIO())
+
+        self.ann_pending.refresh_from_db()
+        self.assertEqual(self.ann_pending.base_amount_status, 'pending')
+        self.assertEqual(
+            self.ann_pending.base_amount_checked_at,
+            previous_checked_at,
+        )
+
+    def test_zero_base_response_stays_missing_and_is_not_saved(self):
+        """0원 placeholder로 confirmed를 만들지 않는다."""
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from io import StringIO
+        from g2b.models import BidApiPrelimPrice
+
+        BidAnnouncement.objects.filter(pk=self.ann_pending.pk).update(
+            a_value_status='confirmed',
+            base_amount_status='pending',
+            base_amount_checked_at=None,
+        )
+        response_item = {
+            'bidNtceNo': self.ann_pending.bid_ntce_no,
+            'bidNtceOrd': self.ann_pending.bid_ntce_ord,
+            'bssamt': '0',
+        }
+
+        with patch(
+            'g2b.management.commands.retry_pending_inputs.fetch_construction_base_amount',
+            return_value=response_item,
+        ), patch(
+            'g2b.management.commands.retry_pending_inputs.time.sleep',
+        ):
+            call_command('retry_pending_inputs', '--limit=100', stdout=StringIO())
+
+        self.ann_pending.refresh_from_db()
+        self.assertEqual(self.ann_pending.base_amount_status, 'checked_missing')
+        self.assertIsNotNone(self.ann_pending.base_amount_checked_at)
+        self.assertFalse(
+            BidApiPrelimPrice.objects.filter(
+                bid_ntce_no=self.ann_pending.bid_ntce_no,
+                bid_ntce_ord=self.ann_pending.bid_ntce_ord,
+                sequence_no=PLACEHOLDER_PRELIM_SEQUENCE,
+            ).exists()
+        )
+
+    def test_missing_or_invalid_open_date_and_out_of_scope_are_not_called(self):
+        """계약/유효 개찰일/서비스 범위가 확인된 공고만 호출한다."""
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from io import StringIO
+
+        # 기본 future 대상은 이 테스트에서 제외한다.
+        BidAnnouncement.objects.filter(pk=self.ann_pending.pk).update(
+            a_value_status='confirmed',
+            base_amount_status='confirmed',
+        )
+
+        test_rows = [
+            ('TEST-NODATE-001', '', 500_000_000, True),
+            ('TEST-BADDATE-001', '2026-??', 500_000_000, True),
+            ('TEST-HIGH-001', '20990101', 10_000_000_000, True),
+            ('TEST-NOCONTRACT-001', None, 500_000_000, False),
+        ]
+        announcements = []
+        for ntce_no, openg_date, price, make_contract in test_rows:
+            announcements.append(BidAnnouncement.objects.create(
+                bid_ntce_no=ntce_no,
+                bid_ntce_ord='00',
+                presume_price=price,
+                service_scope_confirmed=True,
+                a_value_status='pending',
+                base_amount_status='pending',
+            ))
+            if make_contract:
+                BidContract.objects.create(
+                    bid_ntce_no=ntce_no,
+                    bid_ntce_ord='00',
+                    contract_no='NOTICE',
+                    procurement_type='공사',
+                    win_method='적격심사',
+                    openg_date=openg_date,
+                )
+
+        with patch(
+            'g2b.management.commands.retry_pending_inputs.fetch_construction_a_value',
+        ) as fetch_a, patch(
+            'g2b.management.commands.retry_pending_inputs.fetch_construction_base_amount',
+        ) as fetch_base:
+            call_command('retry_pending_inputs', '--limit=100', stdout=StringIO())
+
+        fetch_a.assert_not_called()
+        fetch_base.assert_not_called()
+        for announcement in announcements:
+            announcement.refresh_from_db()
+            self.assertEqual(announcement.a_value_status, 'pending')
+            self.assertEqual(announcement.base_amount_status, 'pending')
+
+    def test_today_open_date_is_still_retryable(self):
+        """개찰 시간을 DB에서 모르므로 당일 공고를 조기 만료로 내리지 않는다."""
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from io import StringIO
+
+        BidContract.objects.filter(
+            bid_ntce_no=self.ann_pending.bid_ntce_no,
+            contract_no='NOTICE',
+        ).update(openg_date=timezone.localdate().strftime('%Y%m%d'))
+
+        with patch(
+            'g2b.management.commands.retry_pending_inputs.fetch_construction_a_value',
+            return_value=None,
+        ) as fetch_a, patch(
+            'g2b.management.commands.retry_pending_inputs.fetch_construction_base_amount',
+            return_value=None,
+        ) as fetch_base, patch(
+            'g2b.management.commands.retry_pending_inputs.time.sleep',
+        ):
+            call_command('retry_pending_inputs', '--limit=100', stdout=StringIO())
+
+        fetch_a.assert_called_once()
+        fetch_base.assert_called_once()
+        self.ann_pending.refresh_from_db()
+        self.assertEqual(self.ann_pending.a_value_status, 'checked_missing')
+        self.assertEqual(self.ann_pending.base_amount_status, 'checked_missing')
+
+    def test_row_write_failure_does_not_leave_false_confirmed_status(self):
+        """실제 row 적재가 실패하면 confirmed status도 같이 rollback한다."""
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from io import StringIO
+        from g2b.models import BidApiAValue
+
+        BidAnnouncement.objects.filter(pk=self.ann_pending.pk).update(
+            a_value_status='pending',
+            base_amount_status='confirmed',
+        )
+        a_item = {
+            'bidNtceNo': self.ann_pending.bid_ntce_no,
+            'bidNtceOrd': self.ann_pending.bid_ntce_ord,
+            'npnInsrprm': '1',
+        }
+
+        with patch(
+            'g2b.management.commands.retry_pending_inputs.fetch_construction_a_value',
+            return_value=a_item,
+        ), patch(
+            'g2b.management.commands.retry_pending_inputs.bulk_upsert',
+            side_effect=RuntimeError('DB write failed'),
+        ), patch(
+            'g2b.management.commands.retry_pending_inputs.time.sleep',
+        ):
+            with self.assertRaises(RuntimeError):
+                call_command('retry_pending_inputs', '--limit=100', stdout=StringIO())
+
+        self.ann_pending.refresh_from_db()
+        self.assertEqual(self.ann_pending.a_value_status, 'pending')
+        self.assertFalse(
+            BidApiAValue.objects.filter(
+                bid_ntce_no=self.ann_pending.bid_ntce_no,
+                bid_ntce_ord=self.ann_pending.bid_ntce_ord,
+            ).exists()
+        )
 
 
 class TestBC61StatusRefinement(SimpleTestCase):
@@ -2595,6 +2841,88 @@ class TestBackfillStatus(TestCase):
             base_amount=500_000_000,
         )
 
+        # 과거 오류로 error가 남았지만 실제 레코드는 있는 공고
+        self.ann_error_with_rows = BidAnnouncement.objects.create(
+            bid_ntce_no='BACKFILL004',
+            bid_ntce_ord='00',
+            bid_ntce_nm='error 복구 테스트',
+            presume_price=500_000_000,
+            a_value_status='error',
+            base_amount_status='error',
+        )
+        BidApiAValue.objects.create(
+            bid_ntce_no='BACKFILL004',
+            bid_ntce_ord='00',
+        )
+        BidApiPrelimPrice.objects.create(
+            bid_ntce_no='BACKFILL004',
+            bid_ntce_ord='00',
+            sequence_no=PLACEHOLDER_PRELIM_SEQUENCE,
+            basis_planned_price=0,
+            is_drawn=False,
+            draw_count=0,
+            planned_price=0,
+            base_amount=500_000_000,
+        )
+
+        # 실제 레코드 없이 confirmed로 남은 개찰 종료 공고
+        self.ann_false_confirmed = BidAnnouncement.objects.create(
+            bid_ntce_no='BACKFILL005',
+            bid_ntce_ord='00',
+            bid_ntce_nm='잘못된 confirmed 테스트',
+            presume_price=500_000_000,
+            service_scope_confirmed=True,
+            a_value_status='confirmed',
+            base_amount_status='confirmed',
+        )
+        BidContract.objects.create(
+            bid_ntce_no='BACKFILL005',
+            bid_ntce_ord='00',
+            contract_no='NOTICE',
+            procurement_type='공사',
+            win_method='적격심사',
+            openg_date='20200101',
+        )
+
+        # 0원 placeholder는 수집 완료로 보지 않는다.
+        self.ann_zero_base = BidAnnouncement.objects.create(
+            bid_ntce_no='BACKFILL006',
+            bid_ntce_ord='00',
+            bid_ntce_nm='0원 기초금액 테스트',
+            presume_price=500_000_000,
+            a_value_status='pending',
+            base_amount_status='confirmed',
+        )
+        BidApiPrelimPrice.objects.create(
+            bid_ntce_no='BACKFILL006',
+            bid_ntce_ord='00',
+            sequence_no=PLACEHOLDER_PRELIM_SEQUENCE,
+            basis_planned_price=0,
+            is_drawn=False,
+            draw_count=0,
+            planned_price=0,
+            base_amount=0,
+        )
+
+        # 개찰은 지났지만 100억 이상이라 서비스 만료 처리 범위는 아닌 공고
+        self.ann_false_confirmed_out_of_scope = BidAnnouncement.objects.create(
+            bid_ntce_no='BACKFILL007',
+            bid_ntce_ord='00',
+            bid_ntce_nm='범위 밖 confirmed 테스트',
+            presume_price=10_000_000_000,
+            service_scope_confirmed=True,
+            a_value_status='confirmed',
+            base_amount_status='confirmed',
+        )
+        BidContract.objects.create(
+            bid_ntce_no='BACKFILL007',
+            bid_ntce_ord='00',
+            contract_no='NOTICE',
+            procurement_type='공사',
+            win_method='적격심사',
+            openg_date='20200101',
+        )
+
     def _run_command(self, dry_run=False):
         from io import StringIO
         from django.core.management import call_command
@@ -2651,6 +2979,35 @@ class TestBackfillStatus(TestCase):
         self.assertEqual(self.ann_c.a_value_status, 'confirmed')
         self.assertEqual(self.ann_c.base_amount_status, 'confirmed')
 
+    def test_error_status_recovers_when_real_rows_exist(self):
+        self._run_command()
+        self.ann_error_with_rows.refresh_from_db()
+        self.assertEqual(self.ann_error_with_rows.a_value_status, 'confirmed')
+        self.assertEqual(self.ann_error_with_rows.base_amount_status, 'confirmed')
+
+    def test_false_confirmed_expired_notice_becomes_error(self):
+        self._run_command()
+        self.ann_false_confirmed.refresh_from_db()
+        self.assertEqual(self.ann_false_confirmed.a_value_status, 'error')
+        self.assertEqual(self.ann_false_confirmed.base_amount_status, 'error')
+
+    def test_zero_base_placeholder_is_not_treated_as_collected(self):
+        self._run_command()
+        self.ann_zero_base.refresh_from_db()
+        self.assertEqual(self.ann_zero_base.base_amount_status, 'pending')
+
+    def test_out_of_scope_false_confirmed_is_still_demoted(self):
+        self._run_command()
+        self.ann_false_confirmed_out_of_scope.refresh_from_db()
+        self.assertEqual(
+            self.ann_false_confirmed_out_of_scope.a_value_status,
+            'pending',
+        )
+        self.assertEqual(
+            self.ann_false_confirmed_out_of_scope.base_amount_status,
+            'pending',
+        )
+
 
 class TestBriefingYnSoftWarning(TestCase):
     """BC-61 Item 4: briefing_yn='Y' soft warning 검증."""
@@ -2674,6 +3031,7 @@ class TestBriefingYnSoftWarning(TestCase):
             briefing_time='1400',
             a_value_status='confirmed',
             base_amount_status='confirmed',
+            service_scope_confirmed=True,
         )
         BidContract.objects.create(
             bid_ntce_no=self.bid_ntce_no,
@@ -2749,6 +3107,7 @@ class TestBriefingYnSoftWarning(TestCase):
             briefing_yn='N',
             a_value_status='confirmed',
             base_amount_status='confirmed',
+            service_scope_confirmed=True,
         )
         BidContract.objects.create(
             bid_ntce_no=no_brief_no,
@@ -3091,6 +3450,7 @@ class TestMarketServing(TestCase):
             bid_ntce_ord='00',
             bid_ntce_nm='시장 정책 테스트 공고',
             presume_price=cls.PRESUME,
+            service_scope_confirmed=True,
         )
         BidContract.objects.create(
             bid_ntce_no='TEST-MKT-001',
@@ -3124,6 +3484,7 @@ class TestMarketServing(TestCase):
             bid_ntce_ord='00',
             bid_ntce_nm='시장 정책 테스트 공고 (A값 없음)',
             presume_price=cls.PRESUME,
+            service_scope_confirmed=True,
         )
         BidContract.objects.create(
             bid_ntce_no='TEST-MKT-NOA-001',

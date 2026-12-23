@@ -36,6 +36,9 @@ from g2b.services.market_policy import get_market_policy
 from g2b.services.net_cost_estimator import estimate_net_construction_cost
 from g2b.services.prebid_recommend import prebid_recommend
 from g2b.services.report_stats import get_similar_bid_stats
+from g2b.services.g2b_construction_sync import (
+    industry_text_matches_service,
+)
 
 
 @dataclass
@@ -170,18 +173,30 @@ def _competition_label(similar_stats: dict) -> str:
 
 
 def _eligible_contract_queryset():
+    confirmed_scope = BidAnnouncement.objects.filter(
+        bid_ntce_no=OuterRef('bid_ntce_no'),
+        bid_ntce_ord=OuterRef('bid_ntce_ord'),
+        service_scope_confirmed=True,
+    )
     return (
         BidContract.objects.filter(
             procurement_type='공사',
             win_method__icontains='적격',
-            license_limit_list__icontains='건축공사업',
             presume_price__gt=0,
             presume_price__lt=SUPPORTED_PRESUME_PRICE_LIMIT,
         )
         .exclude(bid_ntce_nm='')
-        .exclude(
-            Q(license_limit_list__icontains='실내건축공사업')
-            & ~Q(license_limit_list__icontains='건축공사업(0002)')
+        .annotate(has_confirmed_service_scope=Exists(confirmed_scope))
+        .filter(
+            Q(has_confirmed_service_scope=True)
+            | (
+                Q(license_limit_list__icontains='건축공사업')
+                & (
+                    ~Q(license_limit_list__icontains='실내건축공사업')
+                    | Q(license_limit_list__icontains='건축공사업(0002)')
+                    | Q(license_limit_list__icontains='건축공사업/0002')
+                )
+            )
         )
     )
 
@@ -250,7 +265,19 @@ def _is_supported_bundle(bundle: NoticeBundle) -> bool:
         return False
     if '적격' not in (contract.win_method or ''):
         return False
-    if bundle.estimated_price <= 0 or bundle.estimated_price >= SUPPORTED_PRESUME_PRICE_LIMIT:
+    scope_confirmed = bool(
+        bundle.announcement.service_scope_confirmed
+    )
+    license_matches = industry_text_matches_service(
+        contract.license_limit_list,
+        '건축공사업',
+    )
+    if not scope_confirmed and not license_matches:
+        return False
+    if (
+        bundle.estimated_price <= 0
+        or bundle.estimated_price >= SUPPORTED_PRESUME_PRICE_LIMIT
+    ):
         return False
     table_type = select_table(bundle.estimated_price, _infer_work_type(bundle.announcement))
     return table_type != TableType.OUT_OF_SCOPE

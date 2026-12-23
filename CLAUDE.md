@@ -42,15 +42,15 @@ bidcompass/
 ├── config/              # Django settings, urls, wsgi
 ├── g2b/                 # Main app (models, views, services, commands)
 │   ├── services/        # bid_engine.py, optimal_bid.py, g2b_construction_client.py, g2b_construction_sync.py
-│   ├── management/commands/  # 27 management commands
-│   └── tests.py         # 38 test classes, 210 tests
+│   ├── management/commands/  # 28 management commands
+│   └── test*.py         # 54 test classes, 325 tests
 ├── frontend/            # React 18 + TypeScript + Vite SPA
 │   └── src/bidcompass-ui/  # Pages, components, types
 ├── templates/g2b/       # Legacy Django templates (/legacy/ prefix)
 ├── static/              # Built frontend assets + CSS
 ├── scripts/             # run_all_pipelines.sh, pdf_to_markdown.py
 ├── data/collected/      # API raw JSON, charts, analysis outputs (gitignored)
-├── docs/                # API specs, 나의방 xlsx (tracked). 인포21C xlsx는 local only, 커밋 금지
+├── docs/                # API specs, 엑셀(인포21C·나의방 등)은 local only, 커밋 금지
 ├── Dockerfile           # Multi-stage build (Node + Python)
 └── docker-compose.yml   # db + web + scheduler (3 containers)
 ```

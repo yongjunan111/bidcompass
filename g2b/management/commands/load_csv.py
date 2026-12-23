@@ -72,6 +72,7 @@ CONTRACT_COLUMNS = {
     "제한지역코드목록": "restrict_area_list",
     "계약유형명": "contract_type",
     "계약번호": "contract_no",
+    "계약차수": "contract_ord",
     "기준일자": "base_date",
     "계약시점대표업체명": "company_nm",
     "업체사업자등록번호": "company_bizno",
@@ -207,7 +208,9 @@ class Command(BaseCommand):
         elif data_type == "contract":
             model = BidContract
             column_map = CONTRACT_COLUMNS
-            unique_fields = ["bid_ntce_no", "bid_ntce_ord", "contract_no"]
+            unique_fields = [
+                "bid_ntce_no", "bid_ntce_ord", "contract_no", "contract_ord",
+            ]
         else:
             model = BidResult
             column_map = BIDRESULT_COLUMNS

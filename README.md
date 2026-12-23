@@ -34,8 +34,10 @@ uv pip install -e .
 cd frontend && npm install && npm run build && cd ..
 
 cp .env.example .env
-# .env 편집: DB_PASSWORD, SECRET_KEY 필수 / API_KEY는 수집 시 필요
-# OPENAI_API_KEY는 AI 전략 리포트 사용 시 필요
+cp .env.runtime.example .env.runtime
+# .env에는 수집 원본 폴더와 secret 폴더의 절대 경로만 적습니다.
+# API 키와 비밀번호는 저장소 밖 secret 파일로 준비합니다 (secrets/README.md 참고).
+# 폴더 준비: ops/prepare_runtime_layout.sh, 실행 전 점검: scripts/ops_preflight.sh
 
 docker volume create bidcompass_pgdata
 docker compose up -d
@@ -52,7 +54,7 @@ python manage.py runserver
 |----------|------|------|
 | `bidcompass_db` | PostgreSQL 15 | 5434 |
 | `bidcompass_web` | Django + React SPA | 8010 |
-| `bidcompass_scheduler` | 24h 자동 수집 파이프라인 (5단계) | - |
+| `bidcompass_scheduler` | 매일 20:30 자동 수집 파이프라인 (5단계) | - |
 
 ```bash
 docker compose up -d        # 전체 실행
@@ -62,12 +64,12 @@ docker logs bidcompass_scheduler --tail 50  # 수집 로그 확인
 ## Test
 
 ```bash
-python manage.py test g2b    # 210 tests, 38 classes
+python manage.py test g2b    # 325 tests, 54 classes
 ```
 
 ## Data Pipeline
 
-`bidcompass_scheduler`가 24시간 주기로 5단계를 순차 실행:
+`bidcompass_scheduler`가 매일 20:30(Asia/Seoul)에 5단계를 순차 실행합니다. API 한도 초과나 인증 오류가 나면 뒤 단계를 호출하지 않고 실패로 기록합니다. 계약정보는 API의 조회 범위 제한 때문에 하루씩 나눠 수집합니다.
 
 | 단계 | 커맨드 | 설명 |
 |------|--------|------|
@@ -146,9 +148,9 @@ bidcompass/
 │   ├── services/        # bid_engine.py, optimal_bid.py, prebid_recommend.py,
 │   │                    # ai_report.py, report_stats.py, g2b_construction_client.py,
 │   │                    # g2b_construction_sync.py
-│   ├── management/commands/  # 27 management commands
+│   ├── management/commands/  # 28 management commands
 │   ├── ui_api.py        # 7 JSON API endpoints (React SPA용)
-│   └── tests.py         # 38 test classes, 210 tests
+│   └── test*.py         # 54 test classes, 325 tests
 ├── frontend/            # React 18 + TypeScript + Vite SPA
 │   └── src/bidcompass-ui/  # Pages, components, types
 ├── templates/g2b/       # Legacy Django templates (/legacy/ prefix)

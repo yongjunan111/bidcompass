@@ -22,6 +22,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY . .
 COPY --from=frontend-builder /app/static/frontend /opt/frontend-dist
 
+RUN chmod 0755 /app/scripts/*.sh /app/ops/*.sh
+
 # Python deps
 RUN pip install --no-cache-dir .
 
@@ -32,4 +34,4 @@ RUN mkdir -p /app/static/frontend && \
 
 EXPOSE 8010
 
-CMD ["sh", "-c", "mkdir -p /app/static/frontend && cp -r /opt/frontend-dist/. /app/static/frontend/ && python manage.py collectstatic --noinput 2>/dev/null || true && python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8010"]
+CMD ["/app/scripts/run_web.sh"]

@@ -83,6 +83,15 @@ class BidAnnouncement(models.Model):
 
     a_value_checked_at = models.DateTimeField('A값 최종조회일시', null=True, blank=True)
     base_amount_checked_at = models.DateTimeField('기초금액 최종조회일시', null=True, blank=True)
+    winning_enrichment_checked_at = models.DateTimeField(
+        '낙찰결과 공고보충 최종조회일시',
+        null=True,
+        blank=True,
+    )
+    service_scope_confirmed = models.BooleanField(
+        '서비스 업종·가격·낙찰방법 범위 확인',
+        default=False,
+    )
 
     # 추가 공고 정보 (API 미수집 → 신규 매핑)
     briefing_yn = models.CharField("설명회실시여부", max_length=1, blank=True, default="")
@@ -139,6 +148,7 @@ class BidContract(models.Model):
     # 계약
     contract_type = models.CharField("계약유형명", max_length=40, blank=True, default="")
     contract_no = models.CharField("계약번호", max_length=40, blank=True, default="")
+    contract_ord = models.CharField("계약차수", max_length=10, blank=True, default="")
     base_date = models.CharField("기준일자", max_length=10, blank=True, default="")
 
     # 업체
@@ -167,13 +177,19 @@ class BidContract(models.Model):
     created_at = models.DateTimeField("적재일시", auto_now_add=True)
 
     class Meta:
-        unique_together = [("bid_ntce_no", "bid_ntce_ord", "contract_no")]
+        unique_together = [
+            ("bid_ntce_no", "bid_ntce_ord", "contract_no", "contract_ord")
+        ]
         verbose_name = "공고계약"
         verbose_name_plural = "공고계약"
         indexes = [
             models.Index(fields=["ntce_date"]),
             models.Index(fields=["presume_price"]),
             models.Index(fields=["company_bizno"]),
+            models.Index(
+                fields=["presume_price", "openg_date"],
+                name="idx_contract_price_date",
+            ),
         ]
 
     def __str__(self):
@@ -236,6 +252,10 @@ class BidResult(models.Model):
         indexes = [
             models.Index(fields=["company_bizno"]),
             models.Index(fields=["presume_price"]),
+            models.Index(
+                fields=["bid_ntce_no", "bid_ntce_ord", "openg_rank"],
+                name="idx_result_ntce_rank",
+            ),
         ]
 
     def __str__(self):

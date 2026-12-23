@@ -8,6 +8,9 @@ docs/
 __pycache__/
 *.pyc
 .env
+.env.runtime
+secrets/
+runtime/
 frontend/node_modules/
 frontend/dist/
 static/frontend/

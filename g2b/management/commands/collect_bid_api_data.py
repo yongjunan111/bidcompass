@@ -22,14 +22,13 @@ BC-36 안전장치:
 """
 
 import atexit
-import json
 import os
 import sys
 import time
 from pathlib import Path
 
 import httpx
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from django.conf import settings
 from django.db.models import Exists, OuterRef
@@ -41,11 +40,20 @@ from g2b.models import (
     BidApiPrelimPrice,
     BidResult,
 )
+from g2b.services.api_control import (
+    ApiBudgetExceeded,
+    ApiControlError,
+    ApiRateLimitError,
+    ApiRequestError,
+    mask_sensitive_text,
+)
 from g2b.services.g2b_client import REQUEST_DELAY, extract_items, get_api_key
-
-# API 엔드포인트
-BID_INFO_BASE = "https://apis.data.go.kr/1230000/ad/BidPublicInfoService"
-AWARD_INFO_BASE = "https://apis.data.go.kr/1230000/as/ScsbidInfoService"
+from g2b.services.g2b_construction_client import (
+    AWARD_INFO_BASE,
+    BID_INFO_BASE,
+    request_json,
+)
+from g2b.services.raw_storage import write_json_atomic
 
 # 100억 (원)
 MAX_PRESUME_PRICE = 10_000_000_000
@@ -75,8 +83,8 @@ A_VALUE_API_TO_MODEL = {
 # BC-36: RateLimitError
 # ──────────────────────────────────────────────
 
-class RateLimitError(Exception):
-    """429 또는 API 일일한도 초과 시 raise."""
+# 이전 import 경로를 쓰는 코드와의 호환용 별칭.
+RateLimitError = ApiRateLimitError
 
 
 # ──────────────────────────────────────────────
@@ -165,33 +173,28 @@ def call_api(
     params: dict,
 ) -> dict:
     """API 호출 후 JSON 반환. 429/한도 초과 시 RateLimitError raise."""
-    url = f"{base_url}/{operation}"
     try:
-        resp = client.get(url, params=params)
-
-        # BC-36: HTTP 429 즉시 중단
-        if resp.status_code == 429:
-            raise RateLimitError("HTTP 429 Too Many Requests")
-
-        if resp.status_code != 200:
-            return {"_error": f"http_{resp.status_code}"}
-
-        data = resp.json()
-
-        # BC-36: HTTP 200이지만 API 내부 한도 초과 체크
-        header = data.get("response", {}).get("header", {})
-        result_code = header.get("resultCode", "00")
-        result_msg = header.get("resultMsg", "")
-        if result_code != "00" and "한도" in result_msg:
-            raise RateLimitError(f"API 한도 초과: {result_msg}")
-
-        return data
-    except RateLimitError:
+        return request_json(
+            base_url=base_url,
+            operation=operation,
+            params=params,
+            client=client,
+        )
+    except ApiControlError:
         raise
-    except httpx.RequestError as e:
-        return {"_error": f"network({type(e).__name__})"}
-    except Exception:
-        return {"_error": "json_parse"}
+    except ApiRequestError as exc:
+        return {"_error": mask_sensitive_text(exc)}
+
+
+TERMINAL_COLLECTION_STATUSES = frozenset({"ok", "empty"})
+
+
+def collection_is_terminal(a_value_status: str, prelim_status: str) -> bool:
+    """ok/empty 조합은 API에서 확인이 끝난 상태다."""
+    return (
+        a_value_status in TERMINAL_COLLECTION_STATUSES
+        and prelim_status in TERMINAL_COLLECTION_STATUSES
+    )
 
 
 def parse_api_int(val) -> int:
@@ -264,6 +267,8 @@ class Command(BaseCommand):
 
         try:
             self._handle_inner(*args, **options)
+        except ApiControlError as exc:
+            raise CommandError(mask_sensitive_text(exc)) from None
         finally:
             lock.release()
 
@@ -295,7 +300,7 @@ class Command(BaseCommand):
         api_key = get_api_key()
         stats = self._collect(
             targets, api_key, daily_limit,
-            skip_a_value, skip_prelim,
+            skip_a_value, skip_prelim, force,
         )
 
         # 3. 요약
@@ -325,12 +330,13 @@ class Command(BaseCommand):
             .annotate(bidder_cnt=Count("id"))
         )
 
-        # 업종 필터: Exists 서브쿼리로 1M+32M 순차스캔 방지
+        # 업종 API 필터를 실제로 통과했다고 확인된 공고만 호출한다.
+        # 이름 substring은 '실내건축공사업'까지 섞을 수 있어 근거로 쓰지 않는다.
         if not no_industry_filter and industry_keyword:
             ann_sq = BidAnnouncement.objects.filter(
                 bid_ntce_no=OuterRef("bid_ntce_no"),
                 bid_ntce_ord=OuterRef("bid_ntce_ord"),
-                license_limit_list__icontains=industry_keyword,
+                service_scope_confirmed=True,
             )
             qs = qs.filter(Exists(ann_sq))
             self.stdout.write(f"  업종 필터: {industry_keyword}")
@@ -348,13 +354,12 @@ class Command(BaseCommand):
             qs = qs.order_by("-bid_ntce_no")
 
         if not force:
-            # BC-정합성: 완료 = (a_value_status='ok' AND prelim_status='ok')
-            #             또는 비대상확정 = a_value_status='empty' AND prelim_status IN ('ok','empty')
-            # error/pending 또는 partial success는 재시도 대상에 포함
+            # 각 API가 ok 또는 empty면 조회가 끝난 상태다.
+            # error/pending 또는 한쪽만 완료된 경우만 재시도한다.
             from django.db.models import Q
-            complete_condition = (
-                Q(a_value_status="ok", prelim_status="ok")
-                | Q(a_value_status="empty", prelim_status__in=["ok", "empty"])
+            complete_condition = Q(
+                a_value_status__in=TERMINAL_COLLECTION_STATUSES,
+                prelim_status__in=TERMINAL_COLLECTION_STATUSES,
             )
             collected = set(
                 BidApiCollectionLog.objects
@@ -384,6 +389,7 @@ class Command(BaseCommand):
         daily_limit: int,
         skip_a_value: bool,
         skip_prelim: bool,
+        force: bool = False,
     ) -> dict:
         """A값 + 복수예비가격 API 수집 (동기)."""
         stats = {
@@ -398,19 +404,8 @@ class Command(BaseCommand):
 
         with httpx.Client(timeout=30.0) as client:
             for i, (ntce_no, ntce_ord) in enumerate(targets, 1):
-                # 일일 한도 체크
-                if stats["api_calls"] >= daily_limit:
-                    stats["abort_reason"] = f"일일 한도 도달 ({daily_limit}건)"
-                    self.stdout.write(
-                        self.style.WARNING(
-                            f"\n일일 한도 도달 ({daily_limit}건). "
-                            f"{i - 1}/{stats['total']}건 수집 후 중단."
-                        )
-                    )
-                    break
-
-                # CollectionLog 생성/업데이트
-                log, _ = BidApiCollectionLog.objects.update_or_create(
+                # 기존 ok/empty 상태를 pending으로 되돌리지 않는다.
+                log, _ = BidApiCollectionLog.objects.get_or_create(
                     bid_ntce_no=ntce_no,
                     bid_ntce_ord=ntce_ord,
                     defaults={
@@ -425,10 +420,12 @@ class Command(BaseCommand):
 
                 try:
                     # ── A값 수집 ──
-                    if skip_a_value:
+                    a_done = log.a_value_status in TERMINAL_COLLECTION_STATUSES
+                    if skip_a_value or (a_done and not force):
                         a_status_str = "skip"
                         stats["a_skip"] += 1
                     else:
+                        self._check_local_daily_limit(stats, daily_limit)
                         a_result = self._collect_a_value(
                             client, api_key, ntce_no, ntce_ord, log,
                         )
@@ -438,10 +435,12 @@ class Command(BaseCommand):
                         time.sleep(REQUEST_DELAY)
 
                     # ── 복수예비가격 수집 ──
-                    if skip_prelim:
+                    p_done = log.prelim_status in TERMINAL_COLLECTION_STATUSES
+                    if skip_prelim or (p_done and not force):
                         p_status_str = "skip"
                         stats["p_skip"] += 1
                     else:
+                        self._check_local_daily_limit(stats, daily_limit)
                         p_result = self._collect_prelim(
                             client, api_key, ntce_no, ntce_ord, log,
                         )
@@ -450,14 +449,14 @@ class Command(BaseCommand):
                         stats["api_calls"] += 1
                         time.sleep(REQUEST_DELAY)
 
-                except RateLimitError as e:
-                    # BC-36: 429/한도 초과 → 즉시 중단
-                    reason = str(e)
+                except ApiControlError as exc:
+                    # 429/영속 예산 초과는 성공으로 끝내지 않고 상위로 전파한다.
+                    reason = mask_sensitive_text(exc)
                     stats["abort_reason"] = reason
                     self.stdout.write(
                         self.style.ERROR(f"\n{reason} — 수집 즉시 중단.")
                     )
-                    break
+                    raise
 
                 # 진행상황
                 display = f"{ntce_no}-{ntce_ord}"
@@ -485,11 +484,17 @@ class Command(BaseCommand):
 
         return stats
 
+    @staticmethod
+    def _check_local_daily_limit(stats: dict, daily_limit: int) -> None:
+        if stats["api_calls"] >= daily_limit:
+            raise ApiBudgetExceeded(
+                f"이 작업의 호출 한도 {daily_limit}회를 모두 썼어요."
+            )
+
     def _save_raw_json(self, directory: Path, ntce_no: str, ntce_ord: str, data: dict):
         """API 응답 JSON 원본을 파일로 저장."""
-        directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{ntce_no}_{ntce_ord}.json"
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json_atomic(path, data)
 
     def _collect_a_value(
         self,

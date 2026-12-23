@@ -1,3 +1,22 @@
+x-json-logging: &json-logging
+  driver: json-file
+  options:
+    max-size: ${DOCKER_LOG_MAX_SIZE:-20m}
+    max-file: ${DOCKER_LOG_MAX_FILES:-5}
+    compress: 'true'
+
+x-app-security: &app-security
+  init: true
+  security_opt:
+    - no-new-privileges:true
+  logging: *json-logging
+
+x-app-secrets: &app-secrets
+  - api_key
+  - db_password
+  - django_secret_key
+  - openai_api_key
+
 services:
   db:
     image: postgres:15
@@ -5,57 +24,95 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
       POSTGRES_DB: bidcompass
     ports:
       - '5434:5432'
     volumes:
       - bidcompass_pgdata:/var/lib/postgresql/data
+    secrets:
+      - db_password
+    logging: *json-logging
+    stop_grace_period: 60s
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U postgres']
       interval: 5s
       timeout: 3s
       retries: 5
 
+  migrate:
+    build: .
+    container_name: bidcompass_migrate
+    restart: 'no'
+    <<: *app-security
+    env_file: ${BIDCOMPASS_RUNTIME_ENV_FILE:-.env.runtime}
+    environment:
+      DB_HOST: db
+      DB_PORT: '5432'
+    entrypoint: ['/app/scripts/with_runtime_secrets.sh']
+    command: ['python', 'manage.py', 'migrate', '--noinput']
+    secrets: *app-secrets
+    depends_on:
+      db:
+        condition: service_healthy
+
   web:
     build: .
     container_name: bidcompass_web
     restart: unless-stopped
+    <<: *app-security
     ports:
       - '8010:8010'
-    env_file: .env
+    env_file: ${BIDCOMPASS_RUNTIME_ENV_FILE:-.env.runtime}
     environment:
       DB_HOST: db
       DB_PORT: '5432'
+    entrypoint: ['/app/scripts/with_runtime_secrets.sh']
+    command: ['/app/scripts/run_web.sh']
+    secrets: *app-secrets
     volumes:
-      - .:/app
-      - ./data/collected:/app/data/collected
+      - type: bind
+        source: ${BIDCOMPASS_COLLECTED_DIR:?set an absolute BIDCOMPASS_COLLECTED_DIR in .env}
+        target: /app/data/collected
+        read_only: true
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
 
   scheduler:
     build: .
     container_name: bidcompass_scheduler
     restart: unless-stopped
-    env_file: .env
+    <<: *app-security
+    env_file: ${BIDCOMPASS_RUNTIME_ENV_FILE:-.env.runtime}
     environment:
       DB_HOST: db
       DB_PORT: '5432'
-      SYNC_LOOKBACK_DAYS: '2'
-      RESULT_LOOKBACK_DAYS: '7'
-      SYNC_INTERVAL_SECONDS: '86400'
-      API_DATA_LIMIT: '1000'
-      API_DAILY_LIMIT: '900'
+      PIPELINE_STATE_DIR: /app/data/collected/ops
+    entrypoint: ['/app/scripts/with_runtime_secrets.sh']
+    secrets: *app-secrets
     volumes:
-      - .:/app
-      - ./data/collected:/app/data/collected
+      - type: bind
+        source: ${BIDCOMPASS_COLLECTED_DIR:?set an absolute BIDCOMPASS_COLLECTED_DIR in .env}
+        target: /app/data/collected
     depends_on:
-      db:
-        condition: service_healthy
-    command: ["sh", "/app/scripts/run_all_pipelines.sh"]
+      migrate:
+        condition: service_completed_successfully
+    command: ['/app/scripts/run_all_pipelines.sh']
+    stop_grace_period: 5m
 
 volumes:
   bidcompass_pgdata:
     # 최초 실행 전: docker volume create bidcompass_pgdata
     external: true
+
+secrets:
+  api_key:
+    file: ${BIDCOMPASS_SECRETS_DIR:?set BIDCOMPASS_SECRETS_DIR in .env}/api_key
+  db_password:
+    file: ${BIDCOMPASS_SECRETS_DIR:?set BIDCOMPASS_SECRETS_DIR in .env}/db_password
+  django_secret_key:
+    file: ${BIDCOMPASS_SECRETS_DIR:?set BIDCOMPASS_SECRETS_DIR in .env}/django_secret_key
+  openai_api_key:
+    file: ${BIDCOMPASS_SECRETS_DIR:?set BIDCOMPASS_SECRETS_DIR in .env}/openai_api_key

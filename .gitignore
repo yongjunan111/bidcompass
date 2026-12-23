@@ -12,6 +12,8 @@ wheels/
 # Docs (원본 PDF/엑셀/변환 파일)
 docs/인포나의투찰성향목록.xlsx
 docs/인포투찰성향_*
+docs/**/*.xls
+docs/**/*.xlsx
 
 # Claude Code
 .claude/
@@ -24,6 +26,10 @@ docs/인포투찰성향_*
 
 # Environment
 .env
+.env.runtime
+/secrets/*
+!/secrets/README.md
+/runtime/
 
 # macOS
 .DS_Store

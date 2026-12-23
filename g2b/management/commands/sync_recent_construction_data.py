@@ -26,6 +26,7 @@ from g2b.services.g2b_construction_sync import (
     PLACEHOLDER_CONTRACT_NO,
     PLACEHOLDER_PRELIM_SEQUENCE,
     bulk_upsert,
+    industry_text_matches_service,
     is_eligible_notice_for_service,
     is_upcoming_notice,
     map_a_value_item,
@@ -100,16 +101,42 @@ class Command(BaseCommand):
                 f'  공고 page {page_no}: {fetched}/{total}'
             ),
         )
-        notice_items = [
-            item for item in fetched_notice_items
-            if is_eligible_notice_for_service(item) and is_upcoming_notice(item, now_key)
-        ]
+        industry_keyword = str(
+            settings.G2B_SERVER_FILTERS['notice'].get('indstrytyNm') or ''
+        ).strip()
+        notice_items = []
+        for item in fetched_notice_items:
+            if not (
+                is_eligible_notice_for_service(item)
+                and is_upcoming_notice(item, now_key)
+            ):
+                continue
+            license_text = str(
+                map_notice_to_announcement(item).get('license_limit_list')
+                or ''
+            ).strip()
+            if (
+                industry_keyword
+                and license_text
+                and not industry_text_matches_service(
+                    license_text,
+                    industry_keyword,
+                )
+            ):
+                continue
+            notice_items.append(item)
 
         notice_index = {
             (item.get('bidNtceNo', '') or '', item.get('bidNtceOrd', '') or ''): item
             for item in fetched_notice_items
         }
-        announcement_rows = [map_notice_to_announcement(item) for item in notice_items]
+        announcement_rows = []
+        scope_confirmed = bool(industry_keyword)
+        for item in notice_items:
+            row = map_notice_to_announcement(item)
+            if scope_confirmed:
+                row['service_scope_confirmed'] = True
+            announcement_rows.append(row)
         contract_rows = [map_notice_to_contract(item) for item in notice_items]
         result_rows: list[dict] = []
         if include_results:
@@ -152,7 +179,9 @@ class Command(BaseCommand):
             contract_created, contract_updated = bulk_upsert(
                 BidContract,
                 contract_rows,
-                unique_fields=['bid_ntce_no', 'bid_ntce_ord', 'contract_no'],
+                unique_fields=[
+                    'bid_ntce_no', 'bid_ntce_ord', 'contract_no', 'contract_ord',
+                ],
             )
             result_created, result_updated = bulk_upsert(
                 BidResult,
@@ -216,7 +245,10 @@ class Command(BaseCommand):
             self.stdout.write(f'    [{index}/{len(notice_items)}] {bid_ntce_no}-{bid_ntce_ord}')
 
             try:
-                a_value_item = fetch_construction_a_value(bid_ntce_no)
+                a_value_item = fetch_construction_a_value(
+                    bid_ntce_no,
+                    bid_ntce_ord,
+                )
                 if a_value_item:
                     BidApiAValue.objects.update_or_create(
                         bid_ntce_no=bid_ntce_no,
@@ -245,7 +277,10 @@ class Command(BaseCommand):
                     log.prelim_status = 'ok'
                     prelim_ok += 1
                 else:
-                    base_amount_item = fetch_construction_base_amount(bid_ntce_no)
+                    base_amount_item = fetch_construction_base_amount(
+                        bid_ntce_no,
+                        bid_ntce_ord,
+                    )
                     if base_amount_item:
                         placeholder_row = map_base_amount_to_placeholder_prelim(base_amount_item)
                         BidApiPrelimPrice.objects.update_or_create(
