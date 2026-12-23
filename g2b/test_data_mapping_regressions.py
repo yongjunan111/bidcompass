@@ -1378,12 +1378,14 @@ class ContractCommandRegressionTests(TestCase):
                     marker_paths[0].read_text(encoding='utf-8')
                 )
                 self.assertEqual(resumed_marker['total_count'], 3)
-                call_command(
-                    'fetch_contracts',
-                    '--days=1',
-                    '--max-backfill=0',
-                    stdout=StringIO(),
-                )
+                # 남은 이전 범위만 완료하므로, 요청 범위는 재실행하도록 오류로 알린다.
+                with self.assertRaisesMessage(CommandError, '재실행이 필요해요'):
+                    call_command(
+                        'fetch_contracts',
+                        '--days=1',
+                        '--max-backfill=0',
+                        stdout=StringIO(),
+                    )
 
             self.assertEqual(
                 [
@@ -2172,11 +2174,13 @@ class WinningBidCommandRegressionTests(TestCase):
                     marker_paths[0].read_text(encoding='utf-8')
                 )
                 self.assertEqual(resumed_marker['total_count'], 2)
-                call_command(
-                    'fetch_winning_bids',
-                    '--days=1',
-                    stdout=StringIO(),
-                )
+                # 남은 이전 범위만 완료하므로, 요청 범위는 재실행하도록 오류로 알린다.
+                with self.assertRaisesMessage(CommandError, '재실행이 필요해요'):
+                    call_command(
+                        'fetch_winning_bids',
+                        '--days=1',
+                        stdout=StringIO(),
+                    )
 
             self.assertEqual(
                 [
